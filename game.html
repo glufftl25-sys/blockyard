@@ -20043,6 +20043,7 @@ function guestView(){
     else if(SOLO&&!onl&&!emLink())h+='<p class="note">This '+ACCWORD()+' saves only on this device for now. Sign out and sign back in with your password (6+ characters) to save it online.</p>';
     if(SOLO)h+='<button class="choice alt" type="button" data-acc="code">Show my account code</button>';
     if(SOLO)h+='<button class="choice alt" type="button" data-acc="email">'+(emOn()?'Email saving is on':'Save my progress to my email')+'</button>';
+    h+=sfHtml();
   }else if(SOLO&&ACC.mode!=='new'&&ACC.mode!=='pw'){
     h+=emGateHtml();
   }else if(ACC.mode==='new'||!PLAYERS.length){
@@ -20370,6 +20371,83 @@ function joinHtml(){
   h+='<p class="lbl">No internet?</p><div class="sheet"><p>The downloadable copy of Blockyard Arcade plays every game with no connection at all. Progress saves on that device.</p></div>';
   return h;
 }
+/* ===== Friends on the website: requests live in Firebase (fr/<from>_<to>), found through the names list (names/<name>).
+   Needs the online account (player name + password). The Claude page keeps its own friends list. ===== */
+var SFR={inn:[],out:[],on:false,uid:'',busy:false,msg:null,draft:'',un:[]};
+function sfOn(){return SOLO&&!WALL&&emOn()&&!!GST&&!!emLink()&&emLink().pid===GST.id;}
+function sfStop(){SFR.un.forEach(function(f){try{f();}catch(e){}});SFR.un=[];SFR.on=false;SFR.uid='';SFR.inn=[];SFR.out=[];}
+function sfStart(){
+  if(!sfOn()){if(SFR.on)sfStop();return;}
+  var uid=EM.user.uid;
+  if(SFR.on&&SFR.uid===uid)return;
+  sfStop();SFR.on=true;SFR.uid=uid;
+  emFire().then(function(fb){
+    if(SFR.uid!==uid)return;
+    var F=fb.F,col=F.collection(fb.db,'fr');
+    F.setDoc(F.doc(fb.db,'names',GST.name.toLowerCase()),{uid:uid,n:GST.name}).catch(function(){});
+    function pack(sn){var a=[];sn.forEach(function(d){var x=d.data();x.id=d.id;a.push(x);});return a;}
+    function ch(){if(!social.hidden)render();}
+    SFR.un.push(F.onSnapshot(F.query(col,F.where('to','==',uid)),function(sn){SFR.inn=pack(sn);ch();},function(){}));
+    SFR.un.push(F.onSnapshot(F.query(col,F.where('from','==',uid)),function(sn){SFR.out=pack(sn);ch();},function(){}));
+  }).catch(function(){});
+}
+setInterval(function(){if(SOLO&&!WALL)sfStart();},2000);
+function sfFriends(){
+  var l=[];
+  SFR.inn.forEach(function(r){if(r.st==='a')l.push({id:r.id,name:r.fromN});});
+  SFR.out.forEach(function(r){if(r.st==='a')l.push({id:r.id,name:r.toN});});
+  return l.filter(function(x){return NAME_RE.test(x.name||'');});
+}
+function sfHtml(){
+  if(!SOLO||!GST)return '';
+  if(!sfOn())return '<div class="sheet"><h3>Friends</h3><p>Sign in online with your player name and password to add friends here.</p></div>';
+  var h='<div class="sheet"><h3>Friends</h3><p>Add a friend by their player name. They need to have signed in online at least once.</p></div>';
+  if(SFR.msg)h+='<p class="note '+SFR.msg.t+'" role="status">'+esc(SFR.msg.s)+'</p>';
+  h+='<input class="field" id="sf-name" maxlength="16" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Their player name" value="'+esc(SFR.draft)+'"><button class="choice" type="button" data-sf="add"'+(SFR.busy?' disabled':'')+'>Add friend</button>';
+  var rq=SFR.inn.filter(function(r){return r.st==='p'&&NAME_RE.test(r.fromN||'');});
+  if(rq.length){h+='<p class="lbl">Requests</p>';rq.forEach(function(r){h+='<div class="row"><span class="who">@'+esc(r.fromN)+'<small>wants to be your friend</small></span><button class="mini ok" type="button" data-sf="yes" data-id="'+esc(r.id)+'">Accept</button><button class="mini" type="button" data-sf="no" data-id="'+esc(r.id)+'">Decline</button></div>';});}
+  var fl=sfFriends();
+  h+='<p class="lbl">Your friends</p>';
+  if(!fl.length)h+='<p class="note">No friends yet.</p>';
+  fl.forEach(function(x){h+='<div class="row"><span class="who">@'+esc(x.name)+'</span><button class="mini" type="button" data-sf="del" data-id="'+esc(x.id)+'">Remove</button></div>';});
+  var wt=SFR.out.filter(function(r){return r.st==='p'&&NAME_RE.test(r.toN||'');});
+  if(wt.length){h+='<p class="lbl">Waiting for an answer</p>';wt.forEach(function(r){h+='<div class="row"><span class="who">@'+esc(r.toN)+'</span><button class="mini" type="button" data-sf="del" data-id="'+esc(r.id)+'">Cancel</button></div>';});}
+  return h;
+}
+function sfWhy(e){var c=String((e&&e.code)||'');return c==='permission-denied'?'Friends are not switched on yet, or you already asked this player. The owner needs to paste the newest Firebase rules (Setup tab).':'Could not reach the online save. Check your internet and try again.';}
+function sfAdd(){
+  var n=(SFR.draft||'').trim();
+  if(!sfOn()||SFR.busy)return;
+  if(!NAME_RE.test(n)){SFR.msg={t:'err',s:'Type their full player name (3 to 16 letters, numbers or _).'};render();return;}
+  if(n.toLowerCase()===GST.name.toLowerCase()){SFR.msg={t:'err',s:'That is you.'};render();return;}
+  SFR.busy=true;SFR.msg=null;render();
+  var me=EM.user.uid;
+  emFire().then(function(fb){
+    var F=fb.F;
+    return F.getDoc(F.doc(fb.db,'names',n.toLowerCase())).then(function(sn){
+      var d=sn.exists()?sn.data():null;
+      if(!d||typeof d.uid!=='string'||!d.uid)return {s:'No player called @'+n+' has signed in online yet. Check the spelling, or ask them to open Friends once.'};
+      var to=d.uid,nm=NAME_RE.test(d.n||'')?d.n:n;
+      if(to===me)return {s:'That is you.'};
+      var back=SFR.inn.filter(function(r){return r.from===to;})[0];
+      if(back&&back.st==='a')return {s:'You are already friends with @'+nm+'.'};
+      if(back)return F.updateDoc(F.doc(fb.db,'fr',back.id),{st:'a'}).then(function(){return {ok:1,s:'@'+nm+' had asked you already, so you are friends now.'};});
+      var had=SFR.out.filter(function(r){return r.to===to;})[0];
+      if(had)return {s:had.st==='a'?'You are already friends with @'+nm+'.':'You already sent @'+nm+' a request.'};
+      return F.setDoc(F.doc(fb.db,'fr',me+'_'+to),{from:me,to:to,fromN:GST.name,toN:nm,st:'p',at:Date.now()}).then(function(){return {ok:1,s:'Request sent to @'+nm+'.'};});
+    });
+  }).catch(function(e){return {s:sfWhy(e)};}).then(function(r){
+    SFR.busy=false;SFR.msg={t:r.ok?'good':'err',s:r.s};if(r.ok)SFR.draft='';render();
+  });
+}
+function sfAct(a,id){
+  if(!sfOn()||SFR.busy||!id)return;
+  SFR.busy=true;SFR.msg=null;
+  emFire().then(function(fb){
+    var F=fb.F,ref=F.doc(fb.db,'fr',id);
+    return a==='yes'?F.updateDoc(ref,{st:'a'}):F.deleteDoc(ref);
+  }).catch(function(e){SFR.msg={t:'err',s:sfWhy(e)};}).then(function(){SFR.busy=false;render();});
+}
 function openSocial(){hub.hidden=true;social.hidden=false;SOC.msg=null;var hh=$('soc-h');if(hh)hh.textContent=(SOLO&&!GST)?'Account':'Friends';render();}
 function closeSocial(){social.hidden=true;hub.hidden=false;}
 $('acct-btn').addEventListener('click',function(){if(SOC.account&&SOC.uid)openProfile(SOC.uid,SOC.account.username);else openSocial();});
@@ -20403,6 +20481,8 @@ socBody.addEventListener('click',function(e){
     return;
   }
   if(b.id==='su-go'){doSignup();return;}
+  var sf=b.getAttribute('data-sf');
+  if(sf){if(sf==='add')sfAdd();else sfAct(sf,b.getAttribute('data-id'));return;}
   var ad=b.getAttribute('data-add');
   if(ad){doAdd(ad,b.getAttribute('data-nm'));return;}
   var t=b.getAttribute('data-tab');
@@ -20422,6 +20502,7 @@ socBody.addEventListener('input',function(e){
   else if(e.target.id==='su-pw')SOC.draftPw=e.target.value;
   else if(e.target.id==='su-pw2')SOC.draftPw2=e.target.value;
   else if(e.target.id==='add-name'){SOC.draftAdd=e.target.value;SOC.msg=null;render();}
+  else if(e.target.id==='sf-name')SFR.draft=e.target.value;
 });
 socBody.addEventListener('keydown',function(e){
   if(e.key!=='Enter')return;
@@ -20430,6 +20511,7 @@ socBody.addEventListener('keydown',function(e){
   else if(/^gate-/.test(e.target.id)){var bg=socBody.querySelector('[data-acc="emgo"]');if(bg)bg.click();}
   else if(e.target.id==='su-pw'||e.target.id==='su-pw2')doSignup();
   else if(e.target.id==='add-name'){e.preventDefault();e.target.blur();}
+  else if(e.target.id==='sf-name'){e.preventDefault();sfAdd();}
 });
 syncAcct();socInit();
 /* a fresh standalone copy opens on the account screen, so progress has somewhere to go from the start */
@@ -23467,6 +23549,7 @@ function waRules(){
     "    match /saves/{uid} {\n      allow read, write: if signedIn() && request.auth.uid == uid;\n    }\n"+
     "    match /adm/main {\n      allow read: if true;\n      allow create: if owner();\n      allow update: if owner() || (admin('banner') && only(['ann'])) || (admin('verify') && only(['checks']));\n    }\n"+
     "    match /gifts/{uid} {\n      allow read: if signedIn() && (request.auth.uid == uid || owner() || admin('gift'));\n      allow write: if owner() || admin('gift');\n    }\n"+
+    "    match /fr/{id} {\n      allow read: if signedIn() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);\n      allow create: if signedIn() && request.resource.data.from == request.auth.uid && request.resource.data.to is string && request.resource.data.to != request.auth.uid && id == request.auth.uid + '_' + request.resource.data.to && request.resource.data.st == 'p';\n      allow update: if signedIn() && resource.data.to == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st']) && request.resource.data.st == 'a';\n      allow delete: if signedIn() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);\n    }\n"+
     "    match /names/{name} {\n      allow read: if true;\n      allow write: if signedIn() && request.resource.data.uid == request.auth.uid && (resource == null || resource.data.uid == request.auth.uid);\n    }\n"+
     "  }\n}\n";
 }
